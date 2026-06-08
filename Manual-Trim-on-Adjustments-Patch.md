@@ -1,3 +1,10 @@
+## Went to maintenace 10.x to be on top of airspeed and other thigns
+https://chatgpt.com/g/g-p-68f8224a52388191bba47c74bd47c84b/c/695e9563-56bc-8325-86a6-2ca505dd0b80
+
+patched from chat... made branc... ajs--- does it build?
+
+
+## before updating
 That pitot patch landing in the release is genuinely awesome. Tiny 80-byte seed, now growing in the official firmware garden 🌱✈️
 
 I made a patch against the source archive you just uploaded:
