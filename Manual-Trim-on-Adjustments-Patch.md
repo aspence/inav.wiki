@@ -3,6 +3,13 @@ https://chatgpt.com/g/g-p-68f8224a52388191bba47c74bd47c84b/c/695e9563-56bc-8325-
 
 patched from chat... made branc... ajs--- does it build?
 
+It just builds...
+
+mkdir build && cd build 
+cmake ..
+make -j8 NEXUSX
+
+i'm at step 5 on chat of add to scheduler.
 
 ## before updating
 That pitot patch landing in the release is genuinely awesome. Tiny 80-byte seed, now growing in the official firmware garden 🌱✈️
