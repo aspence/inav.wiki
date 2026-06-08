@@ -5,11 +5,228 @@ patched from chat... made branc... ajs--- does it build?
 
 It just builds...
 
+```
 mkdir build && cd build 
 cmake ..
 make -j8 NEXUSX
+```
 
-i'm at step 5 on chat of add to scheduler.
+BUILD on 6/7/2026!!!
+
+File is:
+
+aspence@circuits build % pwd
+/Users/aspence/inav/build
+
+-rw-r--r--   1 aspence  staff  -       1.2M Jun  7 21:01 inav_9.1.0_NEXUSX.hex
+
+
+### Notes:
+
+Updated for the `maintenance-10.x` source you uploaded. The patch applies cleanly against that tree.
+
+[[Download the INAV 10 manual servo midpoint adjustment patch](sandbox:/mnt/data/inav_manual_servo_trim_adjustments_maintenance_10.patch)](sandbox:/mnt/data/inav_manual_servo_trim_adjustments_maintenance_10.patch)
+
+From your repo root, on `ajs-servo-midpoint-adjustments`:
+
+```bash
+git apply --check /path/to/inav_manual_servo_trim_adjustments_maintenance_10.patch
+git apply /path/to/inav_manual_servo_trim_adjustments_maintenance_10.patch
+
+git diff --check
+git diff --stat
+git diff
+```
+
+Then build your target.
+
+## What this patch adds
+
+Three new adjustment functions:
+
+```c
+ADJUSTMENT_SERVO_MID_ROLL  = 61
+ADJUSTMENT_SERVO_MID_PITCH = 62
+ADJUSTMENT_SERVO_MID_YAW   = 63
+```
+
+Each uses a default step of **5 axis units**.
+
+A trim-channel bump reaches:
+
+```text
+EdgeTX AUX channel
+  → INAV adjustment machinery
+  → adjustServoMidpointByAxis()
+  → matching servo mixer outputs
+  → live servo midpoint update
+```
+
+The helper:
+
+* walks the active servo mixer
+* finds rules sourced from stabilized roll, pitch, or yaw
+* adjusts each physical target only once
+* accounts for mixer rate and servo rate/direction
+* clamps midpoint to `1300–1700 µs`
+* reduces the corresponding PID I accumulator
+* marks the configuration dirty
+
+The adjusted midpoint is used immediately from RAM.
+
+## Save behavior
+
+The patch tracks whether the aircraft has been armed. After a manual midpoint adjustment:
+
+```text
+fly → trim → land → disarm → saveConfigAndNotify()
+```
+
+It saves once on the armed-to-disarmed transition, then clears the dirty flag.
+
+One review question worth flagging to maintainers: most ordinary INAV adjustments are not automatically saved. This patch intentionally treats servo trim more like servo autotrim, because persistent aircraft trim is normally what the pilot expects. They may prefer explicit saving for consistency.
+
+## Files changed
+
+```text
+src/main/fc/rc_adjustments.h
+src/main/fc/rc_adjustments.c
+src/main/flight/servos.h
+src/main/flight/servos.c
+docs/Inflight Adjustments.md
+docs/development/msp/inav_enums.json
+docs/development/msp/inav_enums_ref.md
+```
+
+I verified that the patch itself applies cleanly and passes `git diff --check`. I have not compiled it in your complete checkout, so the next build is the real compiler tribunal.
+
+## Suggested commit
+
+```bash
+git add \
+  src/main/fc/rc_adjustments.h \
+  src/main/fc/rc_adjustments.c \
+  src/main/flight/servos.h \
+  src/main/flight/servos.c \
+  "docs/Inflight Adjustments.md" \
+  docs/development/msp/inav_enums.json \
+  docs/development/msp/inav_enums_ref.md
+
+git commit -m "adjustments: add fixed-wing servo midpoint trim"
+```
+
+## PR title
+
+```text
+adjustments: add fixed-wing servo midpoint trim
+```
+
+## Summary
+
+Adds three in-flight adjustment functions for manually trimming fixed-wing servo midpoints:
+
+* `SERVO_MID_ROLL`
+* `SERVO_MID_PITCH`
+* `SERVO_MID_YAW`
+
+These allow transmitter trim switches or other three-position controls to adjust servo neutral positions through INAV's existing adjustment system.
+
+## Motivation
+
+Traditional transmitter trims alter the incoming RC command before stabilization. This means the trim is interpreted as a continuing pilot command and may interact poorly with Manual, Acro, Angle, servo autotrim, and other stabilized modes.
+
+This change applies trim at INAV's servo midpoint layer instead. Manual and stabilized modes therefore share the same corrected physical neutral positions.
+
+Using the existing adjustment system also avoids requiring:
+
+* a custom transmitter Lua script
+* a new MSP command
+* transmitter-specific support
+
+Any transmitter capable of driving an INAV adjustment channel can use the feature.
+
+## Implementation
+
+Three step adjustments are added:
+
+* `ADJUSTMENT_SERVO_MID_ROLL = 61`
+* `ADJUSTMENT_SERVO_MID_PITCH = 62`
+* `ADJUSTMENT_SERVO_MID_YAW = 63`
+
+The default step value is 5.
+
+When an adjustment is applied, INAV walks the active servo mixer rules and updates each unique servo target associated with the selected stabilized axis.
+
+The physical midpoint delta accounts for mixer and servo rate/direction:
+
+```c
+servoDelta = lrintf(delta * mixerRate * servoRate);
+```
+
+This supports configurations such as:
+
+* reversed servos
+* dual ailerons
+* unusual mixer rates
+* asymmetric servo direction settings
+
+Each physical servo target is updated only once per adjustment event.
+
+Servo midpoint values are constrained to the existing servo-autotrim center range of 1300–1700 µs.
+
+After a successful midpoint change, the corresponding PID error accumulator is reduced using `pidReduceErrorAccumulators()`. This transfers the steady control bias from the integrator into the servo midpoint and avoids temporarily applying both corrections.
+
+## Persistence
+
+Midpoint changes take effect immediately in RAM.
+
+After an adjustment, a dirty flag is set. The configuration is written once on the next armed-to-disarmed transition using `saveConfigAndNotify()`.
+
+The intended pilot workflow is:
+
+1. Trim the aircraft during flight.
+2. Land.
+3. Disarm.
+4. Retain the new midpoint values after reboot.
+
+No flash writes occur for individual trim-switch presses during flight.
+
+The automatic save-on-disarm behavior is intentional because servo trim is normally expected to persist, although maintainer feedback on consistency with other in-flight adjustments is welcome.
+
+## Intended transmitter setup
+
+A transmitter trim switch can drive an AUX channel with three states:
+
+* low: decrement midpoint
+* center: neutral
+* high: increment midpoint
+
+Returning the channel to center resets INAV's existing step-adjustment latch. Each trim-switch click therefore generates one adjustment event.
+
+A typical setup uses:
+
+* one AUX channel for roll trim
+* one AUX channel for pitch trim
+* an optional third channel for yaw trim
+
+## Documentation
+
+The new adjustment IDs are added to:
+
+* `docs/Inflight Adjustments.md`
+* generated MSP enum JSON
+* generated MSP enum reference documentation
+
+## Testing plan
+
+* Build representative F4, F7, and H7 targets.
+* Verify roll, pitch, and yaw midpoint changes on the bench.
+* Verify correct movement with reversed servos.
+* Verify dual-aileron behavior and ensure each servo is updated once.
+* Verify behavior in Manual, Acro, and Angle modes.
+* Verify midpoint persistence after armed-to-disarmed transition.
+* Verify no repeated flash writes while remaining disarmed.
+* Flight-test roll and pitch trim using transmitter trim switches.
 
 ## before updating
 That pitot patch landing in the release is genuinely awesome. Tiny 80-byte seed, now growing in the official firmware garden 🌱✈️
